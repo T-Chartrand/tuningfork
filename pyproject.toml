@@ -8,12 +8,25 @@ version = "0.3.0"
 description = "Grounding rules for LLM agents, derived from human reality-testing"
 readme = "README.md"
 license = {text = "MIT"}
+authors = [{name = "T. J. Chartrand"}]
 requires-python = ">=3.10"
+keywords = ["llm", "agents", "grounding", "hallucination", "validation", "mcp"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
+
+[project.urls]
+Repository = "https://github.com/T-Chartrand/tuningfork"
+Documentation = "https://github.com/T-Chartrand/tuningfork/blob/main/docs/framework.md"
+Issues = "https://github.com/T-Chartrand/tuningfork/issues"
 
 [project.optional-dependencies]
 dev = ["pytest"]

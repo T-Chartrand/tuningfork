@@ -1,7 +1,7 @@
 """tuningfork — grounding rules for LLM agents, derived from human reality-testing."""
 from .validators import (CitationValidator, EchoValidator, Finding, JsonBlockValidator,
-                         PathValidator, SymbolValidator, ValidationReport,
-                         ValidatorBank)
+                         PathValidator, QuoteValidator, SymbolValidator,
+                         ValidationReport, ValidatorBank)
 from .tiering import Tier, TierDecision, assess
 from .harness import GroundedAgent, GroundedResult
 from .ledger import BiasProfile, RejectionLedger
@@ -11,7 +11,7 @@ from .agent import (AgentResult, AnthropicLLM, ChildAgent, OpenAICompatibleLLM,
 
 __version__ = "0.3.0"
 __all__ = ["CitationValidator", "EchoValidator", "Finding", "JsonBlockValidator", "PathValidator",
-           "SymbolValidator", "ValidationReport", "ValidatorBank", "Tier",
+           "QuoteValidator", "SymbolValidator", "ValidationReport", "ValidatorBank", "Tier",
            "TierDecision", "assess", "GroundedAgent", "GroundedResult",
            "BiasProfile", "RejectionLedger",
            "MCPError", "MCPServer", "MCPTool",

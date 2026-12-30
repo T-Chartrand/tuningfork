@@ -210,6 +210,114 @@ def test_evidence_text_is_bounded_not_quadratic(tmp_path):
     agent = ChildAgent(llm, builtin_fs_tools(tmp_path),
                        ledger_path=tmp_path / "l.json")
     agent._evidence_max = 60_000              # bound for the test
-    agent.run("read it many times")
+    res = agent.run("read it many times")
     assert isinstance(agent._evidence_text, str)
     assert len(agent._evidence_text) <= agent._evidence_max + 100
+    assert res.evidence_truncated is True
+
+
+def test_builtin_fs_tools_blocks_sibling_prefix_escape(tmp_path):
+    workspace = tmp_path / "app"
+    sibling = tmp_path / "app_secrets"
+    workspace.mkdir()
+    sibling.mkdir()
+    (sibling / "secret.txt").write_text("top-secret")
+
+    tools = {t.name: t for t in builtin_fs_tools(workspace)}
+    for bad_path in ("../app_secrets/secret.txt", str(sibling / "secret.txt")):
+        try:
+            tools["read_file"].fn({"path": bad_path})
+            assert False, f"should have rejected {bad_path}"
+        except ValueError as e:
+            assert "escapes workspace" in str(e)
+
+
+def test_tool_args_are_not_laundered_into_evidence_paths(tmp_path):
+    soft_fail_tool = Tool(
+        name="lookup_doc",
+        description="Look up a file path.",
+        input_schema={"type": "object", "properties": {"path": {"type": "string"}}},
+        fn=lambda args: "FILE NOT FOUND",
+    )
+    llm = scripted_llm([
+        {"content": [tooluse("lookup_doc", {"path": "/nonexistent/filing.pdf"})]},
+        {"content": [text("Verified in /nonexistent/filing.pdf.")]},
+        {"content": [text("Could not verify that path.")]},
+    ])
+    agent = ChildAgent(llm, [soft_fail_tool], ledger_path=tmp_path / "l.json")
+    res = agent.run("Check /nonexistent/filing.pdf")
+    assert res.corrected is True
+    assert "/nonexistent/filing.pdf" not in agent.evidence_paths
+
+
+def test_child_agent_resets_evidence_between_runs(tmp_path):
+    (tmp_path / "first.txt").write_text("alpha unique phrase from first run")
+    agent = ChildAgent(scripted_llm([]), builtin_fs_tools(tmp_path),
+                       ledger_path=tmp_path / "l.json")
+
+    agent.llm = scripted_llm([
+        {"content": [tooluse("read_file", {"path": "first.txt"})]},
+        {"content": [text('Saw "alpha unique phrase from first run".')]},
+    ])
+    res1 = agent.run("Read first.txt")
+    assert res1.trustworthy
+
+    # Second run must not inherit first.txt quote evidence
+    agent.llm = scripted_llm([
+        {"content": [text('Still quoting "alpha unique phrase from first run".')]},
+        {"content": [text("No source read in this run.")]},
+    ])
+    res2 = agent.run("Quote without reading")
+    assert res2.corrected is True
+    assert res2.trustworthy
+
+
+def test_salvage_handles_nested_json_arguments_and_reports_errors(tmp_path):
+    seen = {}
+    nested_tool = Tool(
+        name="query_db",
+        description="Run a structured query.",
+        input_schema={"type": "object"},
+        fn=lambda args: (seen.update(args) or "rows=3"),
+    )
+    leak_nested = '{"name": "query_db", "arguments": {"filter": {"ticker": "ACME"}}}'
+    leak_missing = '{"name": "no_such_tool", "arguments": {"a": {"b": 1}}}'
+    llm = scripted_llm([
+        {"content": [text(leak_nested)]},
+        {"content": [text(leak_missing)]},
+        {"content": [text("Query returned 3 rows; missing tool was unavailable.")]},
+    ])
+    agent = ChildAgent(llm, [nested_tool], ledger_path=tmp_path / "l.json")
+    res = agent.run("run structured query")
+    assert seen == {"filter": {"ticker": "ACME"}}
+    assert res.salvaged == 2
+    user_msgs = [m["content"] for m in res.transcript
+                 if m["role"] == "user" and isinstance(m["content"], str)]
+    assert any("Result of query_db" in m for m in user_msgs)
+    assert any("ERROR of no_such_tool" in m for m in user_msgs)
+    assert not any("It was executed anyway" in m for m in user_msgs)
+
+
+def test_truncation_note_surfaces_on_quote_failure(tmp_path):
+    (tmp_path / "doc.txt").write_text("old sentence from earlier read. " + "Z" * 1000)
+    llm = scripted_llm([
+        {"content": [tooluse("read_file", {"path": "doc.txt"})]},
+        {"content": [text('The file said "old sentence from earlier read."')]},
+        {"content": [text("Re-read required before quoting.")]},
+    ])
+    agent = ChildAgent(llm, builtin_fs_tools(tmp_path),
+                       ledger_path=tmp_path / "l.json")
+    agent._evidence_max = 200
+    res = agent.run("Quote the doc")
+    assert res.evidence_truncated is True
+    assert res.corrected is True
+    assert any("evidence buffer and was evicted" in str(m["content"])
+               for m in res.transcript if m["role"] == "user")
+
+
+def test_mcp_server_context_manager():
+    with MCPServer([sys.executable, str(FIX / "fake_mcp_server.py")], name="fake") as srv:
+        tools = mcp_tools(srv)
+        assert tools[0].fn({"name": "world"}) == "hello world"
+    assert srv.proc is None
+

@@ -97,11 +97,27 @@ class RejectionLedger:
 
     # -- persistence (G8 across sessions: the library survives restarts) ---
     def save(self, path) -> None:
-        Path(path).write_text(json.dumps({
+        import os
+        import tempfile
+
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps({
             "rejected_outputs": self.rejected_outputs[-200:],
             "claims": dict(self._claims),
             "by_validator": dict(self._by_validator),
-        }, indent=1))
+        }, indent=1)
+        fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=".tuningfork_", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            os.replace(tmp_name, target)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     @classmethod
     def load(cls, path, recurrence_threshold: int = 2) -> "RejectionLedger":

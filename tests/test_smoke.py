@@ -165,3 +165,101 @@ def test_docs_no_stale_rule_or_test_counts():
                 f"{doc_name} says '{w} rules' but there are {n}")
     assert not re.search(r"\b\d+/\d+ tests?\b", readme), (
         "README hardcodes a test count — it goes stale every commit; remove it")
+
+
+def test_docs_version_consistency():
+    """Keep pyproject.toml, __version__, and README Status in sync."""
+    import re, pathlib
+    import tuningfork
+
+    root = pathlib.Path(__file__).resolve().parents[1]
+    pyproject = (root / "pyproject.toml").read_text()
+    readme = (root / "README.md").read_text()
+
+    m_py = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.M)
+    assert m_py, "pyproject.toml missing version"
+    pkg_ver = m_py.group(1)
+
+    assert tuningfork.__version__ == pkg_ver, (
+        f"__version__ ({tuningfork.__version__}) != pyproject.toml ({pkg_ver})")
+    assert f"`v{pkg_ver}`" in readme, (
+        f"README.md missing current version tag `v{pkg_ver}`")
+    status_section = readme.split("## Status", 1)[1].split("## ", 1)[0]
+    assert f"`v{pkg_ver}`" in status_section, (
+        f"README.md Status section is out of sync with version `v{pkg_ver}`")
+
+
+def test_quote_validator_exported_top_level():
+    from tuningfork import QuoteValidator
+    v = QuoteValidator(evidence_text="Revenue grew 12% year over year.")
+    assert all(f.passed for f in v.run('Report states "Revenue grew 12% year over year."'))
+    assert any(not f.passed for f in v.run('Report states "Revenue grew 22% year over year."'))
+
+
+def test_path_validator_checks_relative_paths_and_skips_urls():
+    v = PathValidator(evidence_paths=["./docs/framework.md"], check_disk=False)
+    out = (
+        "See ./docs/framework.md and ./missing/report.csv, "
+        "plus https://example.com/api/v1/holdings.json."
+    )
+    by_claim = {f.claim: f.passed for f in v.run(out)}
+    assert by_claim["./docs/framework.md"] is True
+    assert by_claim["./missing/report.csv"] is False
+    assert not any("holdings.json" in c for c in by_claim)
+
+
+def test_symbol_validator_handles_nested_and_async_defs_with_isolated_cache(tmp_path):
+    from tuningfork import SymbolValidator
+
+    code = (
+        "class Engine:\n"
+        "    def calculate_var(self):\n"
+        "        return 0\n\n"
+        "async def fetch_prices():\n"
+        "    return []\n"
+    )
+    mod = tmp_path / "risk.py"
+    mod.write_text(code)
+
+    v1 = SymbolValidator(tmp_path)
+    out = "```python\ncalculate_var()\nfetch_prices()\nghost_fn()\n```"
+    res1 = {f.claim: f.passed for f in v1.run(out)}
+    assert res1["calculate_var"] is True
+    assert res1["fetch_prices"] is True
+    assert res1["ghost_fn"] is False
+
+    # Adding the missing symbol must be visible to a fresh validator instance
+    mod.write_text(code + "\ndef ghost_fn():\n    pass\n")
+    v2 = SymbolValidator(tmp_path)
+    res2 = {f.claim: f.passed for f in v2.run(out)}
+    assert res2["ghost_fn"] is True
+
+
+def test_echo_validator_keeps_dotted_tokens_in_sentences():
+    from tuningfork import EchoValidator
+
+    v = EchoValidator()
+    out = (
+        "The release notes for v1.2.3 reference config.yaml in production. "
+        "The release notes for v1.2.3 reference config.yaml in production."
+    )
+    fails = [f for f in v.run(out) if not f.passed]
+    assert len(fails) == 1
+    assert "v1.2.3" in fails[0].claim and "config.yaml" in fails[0].claim
+
+
+def test_ledger_save_creates_parent_dirs_atomically(tmp_path):
+    from tuningfork import CitationValidator, RejectionLedger, ValidatorBank
+
+    ledger_path = tmp_path / "nested" / "state" / "ledger.json"
+    ledger = RejectionLedger()
+    bank = ValidatorBank([CitationValidator(valid_source_ids=["1"])])
+    report = bank.run("According to [9], this is confirmed.")
+    ledger.record("According to [9], this is confirmed.", report)
+    ledger.save(ledger_path)
+
+    assert ledger_path.exists()
+    assert not list(ledger_path.parent.glob("*.tmp"))
+    reloaded = RejectionLedger.load(ledger_path)
+    assert reloaded.profile().rejections_by_validator["citation"] == 1
+

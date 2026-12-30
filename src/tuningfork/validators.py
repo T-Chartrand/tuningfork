@@ -71,9 +71,10 @@ class PathValidator:
     path that exists nowhere is the classic fabrication signature."""
 
     name = "path"
-    # Conservative pattern: unix-ish and windows-ish absolute paths.
+    # Conservative pattern: unix/windows absolute paths and explicit ./ relative paths,
+    # excluding path segments embedded inside URLs (e.g. https://example.com/a/b.json).
     _PATTERN = re.compile(
-        r"(?:(?:[A-Za-z]:\\|/)(?:[\w.\-]+[/\\])*[\w.\-]+\.\w{1,8})"
+        r"(?<![:\w/])(?:(?:[A-Za-z]:\\|/|\./)(?:[\w.\-]+[/\\])*[\w.\-]+\.\w{1,8})"
     )
 
     def __init__(self, evidence_paths: Iterable[str] = (), check_disk: bool = True):
@@ -157,11 +158,10 @@ class SymbolValidator:
     _CALL = re.compile(r"\b([A-Za-z_][\w.]+)\s*\(")
 
     def __init__(self, repo_root: str | Path, allow_builtins: bool = True):
-        self.root = Path(repo_root)
+        self.root = Path(repo_root).resolve()
         self.allow_builtins = allow_builtins
         self._builtins = set(dir(__builtins__)) if allow_builtins else set()
-
-    _cache: dict[tuple[str, str], bool] = {}
+        self._cache: dict[tuple[str, str], bool] = {}
 
     def _grep(self, symbol: str) -> bool:
         leaf = symbol.split(".")[-1]
@@ -169,10 +169,11 @@ class SymbolValidator:
         if key in self._cache:
             return self._cache[key]
         try:
-            # one subprocess instead of two: alternation matches def OR class
+            # one subprocess instead of two: match top-level, class-nested, and async defs
             r = subprocess.run(
                 ["grep", "-rIlE", "--include=*.py",
-                 f"^(def|class) {leaf}\\b", str(self.root)],
+                 rf"^[[:space:]]*(async[[:space:]]+)?(def|class)[[:space:]]+{re.escape(leaf)}\b",
+                 str(self.root)],
                 capture_output=True, text=True, timeout=10,
             )
             found = bool(r.stdout.strip())
@@ -217,7 +218,8 @@ class EchoValidator:
     """
 
     name = "echo"
-    _SENT = re.compile(r"[^.!?\n]{20,}[.!?]")  # sentences of substance only
+    # Keep dotted tokens (e.g. v1.2.3, config.yaml) intact inside a sentence.
+    _SENT = re.compile(r"(?:[^.!?\n]|(?<=\w)\.(?=\w)){20,}[.!?](?=\s|$)")
     _WS = re.compile(r"\s+")
 
     def __init__(self, rejected_history: Iterable[str] = ()):

@@ -109,7 +109,7 @@ def builtin_fs_tools(root: str | Path = ".") -> list[Tool]:
 
     def _safe(p: str) -> Path:
         full = (root / p).resolve()
-        if not str(full).startswith(str(root)):
+        if not full.is_relative_to(root):
             raise ValueError(f"path escapes workspace: {p}")
         return full
 
@@ -157,6 +157,7 @@ class AgentResult:
     reports: list[ValidationReport] = field(default_factory=list)
     corrected: bool = False
     salvaged: int = 0
+    evidence_truncated: bool = False
     unresolved: list[str] = field(default_factory=list)
     transcript: list[dict] = field(default_factory=list)
 
@@ -180,6 +181,7 @@ class ChildAgent:
         self.evidence_paths: set[str] = set()
         self._evidence_text = ""             # pre-joined; bounded
         self._evidence_max = 200_000         # ~200KB of tool returns kept
+        self._evidence_truncated = False
 
     # -- overlay pieces ----------------------------------------------------
     def _bank(self) -> ValidatorBank:
@@ -202,33 +204,56 @@ class ChildAgent:
                     f"{sorted(self.tools)}", True)
         try:
             out = tool.fn(args)
-            self._evidence_text = (self._evidence_text + "\n" + out)[-self._evidence_max:]
+            combined = self._evidence_text + "\n" + out
+            if len(combined) > self._evidence_max:
+                self._evidence_truncated = True
+                self._evidence_text = combined[-self._evidence_max:]
+            else:
+                self._evidence_text = combined
+            # Register only observed tool output — never the model's input args —
+            # so a hallucinated path passed to a tool that returns "not found"
+            # cannot launder itself into evidence.
             self._register_evidence(out)
-            self._register_evidence(json.dumps(args))
             return out, False
         except Exception as e:                      # noqa: BLE001
             return f"TOOL ERROR ({name}): {e}", True
 
-    _LEAKED_CALL = re.compile(
-        r"\{\s*\"name\"\s*:\s*\"([\w.\-]+)\"\s*,\s*\"arguments\"\s*:\s*(\{.*?\})\s*\}",
-        re.DOTALL)
+    _LEAKED_START = re.compile(r"\{\s*\"name\"\s*:\s*")
 
     def _salvage_leaked_calls(self, text: str) -> list[tuple[str, dict]]:
         """Small local models sometimes emit their tool-call format as
         plain text (<tool_call> tags, raw JSON) instead of structured
-        calls. The attempt is unambiguous and deterministically
-        parseable, so the loop salvages it rather than crowning the
-        leak as a final answer."""
-        calls = []
-        for name, args_raw in self._LEAKED_CALL.findall(text):
+        calls. Use JSONDecoder.raw_decode so nested argument objects
+        parse cleanly instead of truncating at the first '}'."""
+        decoder = json.JSONDecoder()
+        calls: list[tuple[str, dict]] = []
+        pos = 0
+        while True:
+            match = self._LEAKED_START.search(text, pos)
+            if not match:
+                break
             try:
-                calls.append((name, json.loads(args_raw)))
+                obj, end = decoder.raw_decode(text, match.start())
             except json.JSONDecodeError:
-                calls.append((name, {}))
+                pos = match.end()
+                continue
+            if (isinstance(obj, dict)
+                    and isinstance(obj.get("name"), str)
+                    and isinstance(obj.get("arguments"), dict)):
+                calls.append((obj["name"], obj["arguments"]))
+                pos = end
+            else:
+                pos = match.end()
         return calls
 
     # -- the loop ------------------------------------------------------------
     def run(self, task: str, destructive: bool = False) -> AgentResult:
+        # Reset per-run evidence so reusing a ChildAgent instance does not
+        # leak facts from earlier tasks into a new run. The ledger persists.
+        self.evidence_paths = set()
+        self._evidence_text = ""
+        self._evidence_truncated = False
+
         tier = assess(task, destructive=destructive)
         if self.tools and tier.tier < Tier.MEDIUM:
             # An agent with tools will make specific factual claims about
@@ -258,13 +283,14 @@ class ChildAgent:
                     salvaged += len(leaked)
                     parts = []
                     for name, args in leaked:
-                        out, _err = self._execute(name, args)
-                        parts.append(f"Result of {name}({json.dumps(args)}):"
+                        out, is_err = self._execute(name, args)
+                        status = "ERROR" if is_err else "Result"
+                        parts.append(f"{status} of {name}({json.dumps(args)}):"
                                      f"\n{out}")
                     messages.append({"role": "user", "content":
                         "[GROUNDING] Your tool call was emitted as plain "
-                        "text instead of a structured call. It was executed "
-                        "anyway:\n\n" + "\n\n".join(parts) +
+                        "text instead of a structured call. Attempted "
+                        "dispatch results:\n\n" + "\n\n".join(parts) +
                         "\n\nContinue the task, and emit tool calls "
                         "properly, not as text."})
                     continue
@@ -278,12 +304,19 @@ class ChildAgent:
                 if (not report.clean and tier.tier >= Tier.MEDIUM
                         and not corrected and not tool_uses):
                     corrected = True              # G5: ONE correction turn
+                    trunc_note = (
+                        "\n(Note: earlier tool output exceeded the evidence buffer "
+                        "and was evicted; re-read the source if quoting older text.)"
+                        if (self._evidence_truncated
+                            and any(f.validator == "quote" for f in report.failures))
+                        else ""
+                    )
                     messages.append({"role": "user", "content":
                         "[GROUNDING] Independent validators rejected "
                         "claims in your answer. Their findings are "
                         "evidence, not suggestions. Do not re-assert a "
                         "rejected claim unless a tool result supports "
-                        "it.\n" + report.summary()})
+                        "it.\n" + report.summary() + trunc_note})
                     continue
 
             if tool_uses:
@@ -304,13 +337,16 @@ class ChildAgent:
                           if reports and not reports[-1].clean else [])
             return AgentResult(answer=text, tier_rationale=tier.rationale,
                                reports=reports, corrected=corrected,
-                               salvaged=salvaged, unresolved=unresolved,
+                               salvaged=salvaged,
+                               evidence_truncated=self._evidence_truncated,
+                               unresolved=unresolved,
                                transcript=messages)
 
         self.ledger.save(self.ledger_path)
         return AgentResult(answer="(max turns reached)",
                            tier_rationale=tier.rationale, reports=reports,
                            corrected=corrected, salvaged=salvaged,
+                           evidence_truncated=self._evidence_truncated,
                            unresolved=["max turns reached"],
                            transcript=messages)
 

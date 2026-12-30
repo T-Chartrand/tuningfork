@@ -98,6 +98,13 @@ class MCPServer:
                 self.proc.kill()
             self.proc = None
 
+    def __enter__(self) -> "MCPServer":
+        self.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.stop()
+
     # -- the three calls ---------------------------------------------------
     def list_tools(self) -> list[MCPTool]:
         result = self._request("tools/list")

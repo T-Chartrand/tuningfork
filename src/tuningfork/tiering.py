@@ -67,15 +67,13 @@ def assess(claim_text: str, *, destructive: bool = False,
     agent harness) about the *task*, not inferred from text — the tier
     may not be talked down by the narrative.
     """
+    catalog_hits = [name for name, pat in SIGNATURE_CATALOG.items()
+                    if pat.search(claim_text)]
     if destructive or externally_actionable:
         base = Tier.HIGH
     else:
-        catalog = [name for name, pat in SIGNATURE_CATALOG.items()
-                   if pat.search(claim_text)]
-        base = Tier.MEDIUM if catalog else Tier.LOW
+        base = Tier.MEDIUM if catalog_hits else Tier.LOW
 
-    catalog_hits = [name for name, pat in SIGNATURE_CATALOG.items()
-                    if pat.search(claim_text)]
     perfection_hits = [name for name, pat in PERFECTION_SIGNATURES.items()
                        if pat.search(claim_text)]
 

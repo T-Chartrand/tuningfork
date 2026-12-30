@@ -1,5 +1,7 @@
 # tuningfork
 
+[![CI](https://github.com/T-Chartrand/tuningfork/actions/workflows/ci.yml/badge.svg)](https://github.com/T-Chartrand/tuningfork/actions/workflows/ci.yml)
+
 **Grounding rules for LLM agents, derived from human reality-testing.**
 
 Humans who must routinely distinguish real perception from convincing internal
@@ -18,7 +20,7 @@ design principle of this entire library.
 
 > **A check terminates when the verifier sits outside the system being doubted.**
 
-A model re-reading its own output shares its own failure modes- it can
+A model re-reading its own output shares its own failure modes — it can
 fluently confirm its own fabrication. A grep, a parser, a checksum, an exit
 code cannot. One deterministic confirmation from an independent channel is
 *final*; a hundred same-model re-checks are not. Everything here follows from
@@ -29,7 +31,7 @@ cache that may be stale.
 
 | Rule | Phase | One-liner |
 |------|-------|-----------|
-| **G0** Asymmetric Trust | governs all | Content can convict, but never acquit- trust flows from source-tracing only |
+| **G0** Asymmetric Trust | governs all | Content can convict, but never acquit — trust flows from source-tracing only |
 | **G1** Verify-Before-Assert | foresee | A claim that *could* be tool-checked *must* be, before it's stated |
 | **G2** Closed-Loop Execution | recognize | Report observed results, never issued commands. Read-only observations are terminal |
 | **G3** Disagreement Triangulation | recognize | Tool beats memory; one independent check on surprises; one deterministic confirmation is final |
@@ -104,21 +106,43 @@ srv.start()
 agent = ChildAgent(AnthropicLLM(), mcp_tools(srv))
 ```
 
-See `examples/agent_demo.py` for the runnable version.
+See `examples/agent_demo.py` (live agent) and `examples/demo.py` (offline harness walkthrough).
+
+## Built-in validators & audit trail
+
+| Validator | What it checks deterministically |
+|-----------|----------------------------------|
+| `PathValidator` | Absolute and `./` relative paths exist on disk or appeared in tool output (skips URLs) |
+| `QuoteValidator` | Quoted spans (15–300 chars) appear verbatim (whitespace-normalized) in tool results |
+| `CitationValidator` | `[N]` / `[doc-N]` references resolve to valid source IDs in context |
+| `JsonBlockValidator` | Every fenced ```` ```json ```` block parses cleanly |
+| `SymbolValidator` | Referenced Python `def`/`class` symbols (including class methods and `async def`) resolve in the repo |
+| `EchoValidator` | Flags internal sentence repetition and stale re-assertions of previously rejected claims |
+
+Every `ChildAgent.run()` returns an `AgentResult` containing the pre-generation `tier_rationale`, per-turn `reports`, `corrected` and `salvaged` counts, `evidence_truncated` (whether the evidence window wrapped), any `unresolved` findings, and the full `transcript`. Rejections persist atomically to `RejectionLedger` JSON so recurring failure patterns accumulate across sessions.
 
 ## What this is not
 
 - Not a wrapper that makes a model "more honest." The model is unchanged.
 - Not an eval suite. It's a runtime harness.
-- Not novel components, verify-then-assert, closed-loop execution, and
+- Not a semantic truth certificate — `trustworthy=True` means provenance checks passed; claims with no checkable surface pass unexamined.
+- Not novel components — verify-then-assert, closed-loop execution, and
   output guardrails all exist in prior work (Chain-of-Verification,
   SelfCheckGPT, ReAct/Reflexion, guardrails frameworks). What's new here is
   the unifying frame and the termination principle, which most frameworks
   lack: they either never verify or can't stop.
 
+## Verify locally
+
+```bash
+pip install -e ".[dev]"
+pytest -v
+python3 examples/demo.py
+```
+
 ## Status
 
-`v0.2.0` — reference implementation, full test suite passing, stdlib only. Includes EchoValidator (repetition as a structural leading indicator) and RejectionLedger (the G4 catalog accumulates from mined rejections).
+`v0.3.0` — reference implementation, stdlib only (no runtime dependencies). Includes `GroundedAgent`, `ChildAgent`, minimal stdio `MCPServer` client, `RejectionLedger`, and deterministic validators (`PathValidator`, `QuoteValidator`, `CitationValidator`, `JsonBlockValidator`, `SymbolValidator`, `EchoValidator`).
 Roadmap: coverage validator (evidence the response *ignored*), async
 validator bank, adapters for popular agent frameworks.
 
